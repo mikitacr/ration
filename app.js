@@ -1,7 +1,7 @@
 "use strict";
 
 const model = window.nutritionModel;
-const { nutrients, meals, bases, format, number, basisLabel, portion, summarize, dateKey, dateFrom, shiftDay, weekOf } = model;
+const { nutrients, meals, bases, format, number, referenceGrams, basisLabel, portion, summarize, dateKey, dateFrom, shiftDay, weekOf } = model;
 const view = document.querySelector("#view");
 const modal = document.querySelector("#modal");
 const modalContent = document.querySelector("#modal-content");
@@ -18,7 +18,7 @@ const weekday = new Intl.DateTimeFormat("ru", { weekday: "short" });
 const alphabet = new Intl.Collator("ru");
 const seed = Object.fromEntries(window.nutritionCatalog.map(product => [product.id, product]));
 const localKey = "settings:goals";
-const defaults = { kcal: 2600, protein: null, fat: null, carbs: null };
+const defaults = { kcal: 2600, protein: 140, fat: 80, carbs: 330 };
 let records = {};
 let page = "diary";
 let selected = dateKey();
@@ -28,6 +28,7 @@ let accountNote = "";
 let noticeTimer;
 let editingEntry = null;
 let entryProduct = null;
+let draft = null;
 
 const store = createNutritionStore({ storage: localStorage, client, onChange: refresh, onStatus: renderStatus });
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -67,15 +68,44 @@ function renderStatus() {
 function catalog() {
   const products = { ...seed };
   for (const [id, payload] of Object.entries(records)) {
-    if (id.startsWith("product:") && payload) products[id.slice(8)] = payload;
+    if (id.startsWith("product:") && payload) products[id.slice(8)] = withSourceNutrition(payload);
   }
   return products;
+}
+
+function withSourceNutrition(product) {
+  const source = Object.hasOwn(seed, product.id) ? seed[product.id] : null;
+  if (!source || product.catalogVersion >= source.catalogVersion) return product;
+  const sourceByVolume = source.basis === "volume";
+  if (sourceByVolume && product.basis !== "volume") return product;
+  const amount = sourceByVolume ? product.basisMl : referenceGrams(product);
+  if (!amount) return product;
+  const ratio = amount / (sourceByVolume ? source.basisMl : referenceGrams(source));
+  const values = { ...product.values };
+  for (const { key } of nutrients) {
+    const value = source.values[key];
+    if (value !== null && Number.isFinite(value * ratio)) values[key] ??= value * ratio;
+  }
+  return { ...product, values };
+}
+
+function entryWithSourceNutrition(entry) {
+  const product = withSourceNutrition(entry.product);
+  if (product === entry.product) return entry;
+  try {
+    const { totals: calculated } = portion(product, entry.amount, entry.unit);
+    const totals = { ...entry.totals };
+    for (const { key } of nutrients) totals[key] ??= calculated[key];
+    return { ...entry, product, totals };
+  } catch {
+    return entry;
+  }
 }
 
 function entries() {
   return Object.entries(records)
     .filter(([id, payload]) => id.startsWith("entry:") && payload)
-    .map(([, payload]) => payload)
+    .map(([, payload]) => entryWithSourceNutrition(payload))
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
 
@@ -167,7 +197,11 @@ function mealPanel(meal, dayEntries) {
       <span class="meal-kcal">${nutrientNumber(summarize(items).kcal)} <small>ккал</small></span>
       ${button("entry", icon("plus"), "icon-button meal-add", `data-meal="${meal.key}" aria-label="Добавить продукт · ${meal.label} ${meal.time}"`)}
     </div>
-    ${items.length ? `<ul class="meal-items">${items.map(entry => `<li><button class="meal-item" type="button" data-action="edit-entry" data-id="${esc(entry.id)}"><span><strong>${esc(entry.product.name)}</strong><small>${esc(quantityLabel(entry))}</small></span><span class="item-energy">${format(entry.totals.kcal)} <small>ккал</small></span>${icon("edit")}</button></li>`).join("")}</ul>` : '<p class="meal-empty muted">Пока без записей</p>'}
+    ${items.length ? `<ul class="meal-items">${items.map(entry => `<li><button class="meal-item" type="button" data-action="edit-entry" data-id="${esc(entry.id)}"><span><strong>${esc(entry.product.name)}</strong><small>${esc(quantityLabel(entry))}</small></span><span class="item-energy">${format(entry.totals.kcal)} <small>ккал</small></span>${icon("edit")}</button></li>`).join("")}</ul>` : ""}
+    <div class="meal-footer">
+      ${items.length ? "" : '<span class="muted">Пока без записей</span>'}
+      ${button("meal-plan", "Из рациона", "button subtle small", `data-meal="${meal.key}" aria-label="Из рациона · ${meal.label} ${meal.time}"`)}
+    </div>
   </section>`;
 }
 
@@ -227,11 +261,11 @@ function decimal(label, name, value = null, attributes = "") {
   return `<label class="field">${label}<input type="text" inputmode="decimal" name="${name}" value="${esc(value == null ? "" : String(value).replace(".", ","))}" placeholder="—" ${attributes}></label>`;
 }
 
-function productDialog(id, returnToEntry = false) {
+function productDialog(id, returnToDraft = false) {
   const product = (id && catalog()[id]) || {
     name: "", basis: "100g", unitLabel: "шт.", values: {}
   };
-  openDialog(id ? "Настроить продукт" : "Новый продукт", `<form data-form="product" data-id="${esc(id)}" data-return="${returnToEntry}">
+  openDialog(id ? "Настроить продукт" : "Новый продукт", `<form data-form="product" data-id="${esc(id)}" data-return="${returnToDraft}">
     <label class="field">Название<input name="name" required maxlength="120" value="${esc(product.name)}" autofocus></label>
     <label class="field">Основа для расчёта<select name="basis">${Object.entries(bases).map(([basis, label]) => option(basis, label, product.basis === basis)).join("")}</select></label>
     <div class="form-grid">
@@ -246,7 +280,7 @@ function productDialog(id, returnToEntry = false) {
     <div class="form-grid">${nutrients.map(({ key, label, unit }) => decimal(`${label}, ${unit}`, key, product.values[key])).join("")}</div>
     <p class="form-hint">Оставьте неизвестные значения пустыми.</p>
     <p class="form-error" role="alert"></p>
-    <div class="dialog-actions">${button("close", "Отмена")}<button class="button primary" type="submit">Сохранить</button></div>
+    <div class="dialog-actions">${button("close", returnToDraft ? "К порциям" : "Отмена")}<button class="button primary" type="submit">Сохранить</button></div>
   </form>`);
   updateBasis(modalContent.querySelector("form"));
 }
@@ -275,37 +309,48 @@ function nextMeal() {
   })?.key || meals[0].key;
 }
 
-function entryDialog({ id, meal, productId } = {}) {
-  editingEntry = id ? records[keyFor("entry", id)] : null;
+function mealOptions(activeMeal) {
+  return meals.map(item => option(item.key, `${item.label} · ${item.time}`, activeMeal === item.key)).join("");
+}
+
+function entryDialog(id) {
+  const saved = records[keyFor("entry", id)];
+  if (!saved) return;
+  editingEntry = entryWithSourceNutrition(saved);
   const products = Object.values(catalog()).sort((a, b) => alphabet.compare(a.name, b.name));
-  entryProduct = editingEntry?.product || (productId ? catalog()[productId] : null);
-  const activeMeal = editingEntry?.meal || meal || (selected === dateKey() ? nextMeal() : meals[0].key);
-  openDialog(id ? "Порция" : "Добавить в дневник", `<form data-form="entry">
-    <label class="field">Приём пищи<select name="meal">${meals.map(item => option(item.key, `${item.label} · ${item.time}`, activeMeal === item.key)).join("")}</select></label>
+  entryProduct = editingEntry.product;
+  openDialog("Порция", `<form data-form="entry">
+    <label class="field">Приём пищи<select name="meal">${mealOptions(editingEntry.meal)}</select></label>
     <label class="field">Найти продукт<input type="search" id="entry-search" placeholder="Введите название" aria-label="Найти продукт"></label>
-    <label class="field">Продукт<select name="product" required>${option("", "Выберите продукт", !entryProduct)}${products.map(product => option(product.id, product.name, product.id === entryProduct?.id)).join("")}</select></label>
-    ${id ? "" : button("entry-product", `${icon("plus")} Создать продукт`, "button subtle small")}
-    <div class="form-grid portion-fields">${decimal("Количество", "amount", editingEntry?.amount)}
+    <label class="field">Продукт<select name="product" required>${products.map(product => option(product.id, product.name, product.id === entryProduct.id)).join("")}</select></label>
+    <div class="form-grid portion-fields">${decimal("Количество", "amount", editingEntry.amount)}
       <label class="field">Единица<select name="unit"></select></label>
     </div>
     <div class="portion-preview" id="portion-preview" aria-live="polite"></div>
     <p class="form-error" role="alert"></p>
-    <div class="dialog-actions">${id ? button("remove-entry", "Удалить", "button subtle danger") : ""}<button class="button primary" type="submit">${id ? "Сохранить" : "Добавить"}</button></div>
+    <div class="dialog-actions">${button("remove-entry", "Удалить", "button subtle danger")}<button class="button primary" type="submit">Сохранить</button></div>
   </form>`);
-  updateUnits(modalContent.querySelector("form"), editingEntry?.unit, Boolean(editingEntry));
+  updateUnits(modalContent.querySelector("form"), editingEntry.unit, true);
+}
+
+function unitOptions(product, preferred, compact = false) {
+  const units = [];
+  if (!["unit", "volume"].includes(product.basis) || product.unitGrams || product.basisGrams) {
+    units.push(["g", compact ? "г" : "граммы"], ["kg", compact ? "кг" : "килограммы"]);
+  }
+  if (product.basis === "unit" || product.unitGrams) units.push(["unit", product.unitLabel || "шт."]);
+  if (product.basis === "volume") units.push(["ml", compact ? "мл" : "миллилитры"]);
+  return units.map(([id, name]) => option(id, name, preferred === id)).join("");
+}
+
+function defaultUnit(product) {
+  if (product.servingGrams && referenceGrams(product)) return "g";
+  if (product.basis === "volume") return "ml";
+  return product.basis === "unit" ? "unit" : "g";
 }
 
 function updateUnits(form, previousUnit, keepAmount = false) {
-  const units = [];
-  const product = entryProduct;
-  if (!product || !["unit", "volume"].includes(product.basis) || product.unitGrams || product.basisGrams) {
-    units.push(["g", "граммы"], ["kg", "килограммы"]);
-  }
-  if (product && (product.basis === "unit" || product.unitGrams)) units.push(["unit", product.unitLabel || "шт."]);
-  if (product?.basis === "volume") units.push(["ml", "миллилитры"]);
-  const preferred = previousUnit || (product?.servingGrams && units.some(([id]) => id === "g") ? "g" :
-    product?.basis === "volume" ? "ml" : product?.basis === "unit" ? "unit" : "g");
-  form.elements.unit.innerHTML = units.map(([id, name]) => option(id, name, preferred === id)).join("");
+  form.elements.unit.innerHTML = unitOptions(entryProduct, previousUnit || defaultUnit(entryProduct));
   if (!keepAmount) form.elements.amount.value = defaultPortion(product, form.elements.unit.value);
   previewPortion(form);
 }
@@ -318,6 +363,124 @@ function defaultPortion(product, unit) {
   return grams ? (unit === "kg" ? grams / 1000 : grams) : "";
 }
 
+function startDraft(meal, standard = false) {
+  draft = {
+    date: selected, meal: meal || (selected === dateKey() ? nextMeal() : meals[0].key),
+    query: "", items: new Map()
+  };
+  draftDialog();
+  if (standard) addStandardMeal();
+}
+
+function draftDialog() {
+  openDialog("Добавить в дневник", `<form data-form="draft">
+    <div class="draft-meal">
+      <label class="field">Приём пищи<select name="meal">${mealOptions(draft.meal)}</select></label>
+      ${button("draft-plan", `${icon("book")} Стандартный приём`, "button")}
+    </div>
+    <div class="draft-catalog-head">
+      <label class="search">${icon("search")}<input type="search" id="draft-search" value="${esc(draft.query)}" placeholder="Найти продукт" aria-label="Найти продукт"></label>
+      ${button("draft-product", `${icon("plus")} Новый продукт`, "button subtle small")}
+    </div>
+    <div class="draft-catalog" id="draft-catalog" aria-label="Продукты в каталоге"></div>
+    <div class="draft-selected" id="draft-selected"></div>
+    <div class="draft-footer">
+      <p class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <p id="draft-total" class="muted" role="status"></p>
+        ${button("close", "Отмена")}
+        <button class="button primary" type="submit">Готово</button>
+      </div>
+    </div>
+  </form>`);
+  renderDraftCatalog();
+  renderDraftItems();
+}
+
+function renderDraftCatalog(focusId) {
+  const list = modalContent.querySelector("#draft-catalog");
+  const top = list.scrollTop;
+  const search = draft.query.trim().toLowerCase();
+  const products = Object.values(catalog()).filter(product => product.name.toLowerCase().includes(search))
+    .sort((a, b) => alphabet.compare(a.name, b.name));
+  list.innerHTML = products.map(product => {
+    const added = draft.items.has(product.id);
+    return button("draft-add", `<span>${esc(product.name)}</span><span class="draft-icon">${icon(added ? "check" : "plus")}</span>`,
+      "draft-choice", `data-id="${esc(product.id)}" aria-label="${added ? "Изменить порцию" : "Добавить"} · ${esc(product.name)}"`);
+  }).join("") || '<p class="draft-empty muted">Продукты не найдены.</p>';
+  list.scrollTop = top;
+  if (focusId) {
+    [...list.querySelectorAll("button")].find(control => control.dataset.id === focusId)?.focus({ preventScroll: true });
+  }
+}
+
+function renderDraftItems() {
+  const items = [...draft.items.values()];
+  modalContent.querySelector("#draft-selected").innerHTML = items.length ? `
+    <h3>Выбранные продукты</h3>
+    <ul class="draft-items">${items.map(({ product, amount, unit }) => `<li class="draft-item" data-id="${esc(product.id)}">
+      <span class="draft-item-name"><strong>${esc(product.name)}</strong><small class="muted" data-portion-kcal></small></span>
+      ${decimal("Количество", "amount", amount, `aria-label="Количество · ${esc(product.name)}"`)}
+      <label class="field">Единица<select name="unit" aria-label="Единица · ${esc(product.name)}">${unitOptions(product, unit, true)}</select></label>
+      ${button("draft-remove", icon("close"), "icon-button", `aria-label="Убрать · ${esc(product.name)}"`)}
+    </li>`).join("")}</ul>` : '<p class="draft-empty muted">Выберите продукты из списка или добавьте стандартный приём.</p>';
+  modalContent.querySelector('[data-form="draft"] [type="submit"]').disabled = !items.length;
+  renderDraftTotal();
+}
+
+function draftAmount(item) {
+  const amount = number(item.amount, { positive: true });
+  if (amount === null) throw new Error("Укажите количество.");
+  return amount;
+}
+
+function renderDraftTotal() {
+  const portions = [];
+  for (const row of modalContent.querySelectorAll(".draft-item")) {
+    const label = row.querySelector("[data-portion-kcal]");
+    try {
+      const item = draft.items.get(row.dataset.id);
+      const current = portion(item.product, draftAmount(item), item.unit);
+      portions.push(current);
+      label.textContent = current.totals.kcal === null ? "Калории не указаны" : `${format(current.totals.kcal)} ккал`;
+    } catch {
+      label.textContent = "Укажите количество";
+    }
+  }
+  const count = draft.items.size;
+  const total = summarize(portions).kcal;
+  modalContent.querySelector("#draft-total").textContent = count
+    ? `${count} ${plural(count, ["порция", "порции", "порций"])}${portions.length === count ? ` · ${nutrientNumber(total)} ккал` : ""}`
+    : "";
+}
+
+function addDraftProduct(product, keepFocus = false) {
+  if (draft.items.has(product.id)) {
+    [...modalContent.querySelectorAll(".draft-item")].find(row => row.dataset.id === product.id)
+      ?.querySelector('input[name="amount"]').focus();
+    return;
+  }
+  const unit = defaultUnit(product);
+  draft.items.set(product.id, { product, unit, amount: defaultPortion(product, unit) });
+  renderDraftItems();
+  renderDraftCatalog(keepFocus ? product.id : undefined);
+}
+
+function addStandardMeal() {
+  const form = modalContent.querySelector('[data-form="draft"]');
+  const errorOutput = form.querySelector(".form-error");
+  errorOutput.textContent = "";
+  try {
+    for (const item of standardPortions(draft.meal, catalog())) {
+      if (!draft.items.has(item.product.id)) draft.items.set(item.product.id, item);
+    }
+    renderDraftItems();
+    renderDraftCatalog();
+  } catch (error) {
+    errorOutput.textContent = error.message;
+  }
+}
+
 function previewPortion(form) {
   const out = form.querySelector("#portion-preview");
   try {
@@ -327,7 +490,7 @@ function previewPortion(form) {
       out.textContent = "КБЖУ появятся после выбора продукта и количества.";
       return;
     }
-    const { totals, grams } = entryPortion(entryProduct, amount, unit);
+    const { totals, grams } = entryPortion(entryProduct, amount, unit, editingEntry);
     out.innerHTML = nutrients.map(({ key, label, unit }) => `<span><small>${label}</small><strong>${format(totals[key])} ${unit}</strong></span>`).join("")
       + (grams !== null && ["unit", "ml"].includes(unit) ? `<small class="converted-weight">${format(grams)} г</small>` : "");
   } catch (error) {
@@ -335,13 +498,11 @@ function previewPortion(form) {
   }
 }
 
-function entryPortion(product, amount, unit) {
-  const result = portion(product, amount, unit);
-  // The source separately gives 18 kcal for 50 g of carrot and 35 kcal for 100 g.
-  if (product.id === "carrot" && product.basis === "100g" && product.values.kcal === 35 && result.grams === 50) {
-    result.totals.kcal = 18;
+function entryPortion(product, amount, unit, previous) {
+  if (previous?.product === product && previous.amount === amount && previous.unit === unit) {
+    return { grams: previous.grams, totals: previous.totals };
   }
-  return result;
+  return portion(product, amount, unit);
 }
 
 function goalsDialog() {
@@ -413,6 +574,7 @@ function saveProduct(form, data) {
   if ((basis === "custom" && !basisGrams) || (basis === "volume" && !basisMl)) throw new Error("Укажите размер основы для расчёта.");
   const product = {
     id, name, basis, basisGrams, basisMl,
+    catalogVersion: seed[id]?.catalogVersion,
     unitGrams: basis === "volume" ? null : number(data.get("unitGrams"), { positive: true }),
     unitLabel: data.get("unitLabel").trim() || "шт.",
     servingGrams: number(data.get("servingGrams"), { positive: true }),
@@ -420,17 +582,19 @@ function saveProduct(form, data) {
     values: valuesFrom(data)
   };
   store.put([{ id: keyFor("product", id), payload: product }]);
-  if (form.dataset.return === "true") entryDialog({ meal: form.dataset.meal, productId: id });
-  else modal.close();
+  if (form.dataset.return === "true") {
+    draftDialog();
+    addDraftProduct(product);
+  } else modal.close();
   showNotice("Продукт сохранён");
 }
 
-function entryRecord(product, amount, unit, meal, entry) {
-  const id = entry?.id || store.newId();
+function entryRecord(product, amount, unit, meal, { previous, date = selected, time = Date.now() } = {}) {
+  const id = previous?.id || store.newId();
   return {
     id: keyFor("entry", id),
-    payload: { id, date: entry?.date || selected, createdAt: entry?.createdAt || Date.now(),
-      meal, amount, unit, product, ...entryPortion(product, amount, unit) }
+    payload: { id, date: previous?.date || date, createdAt: previous?.createdAt || time,
+      meal, amount, unit, product, ...entryPortion(product, amount, unit, previous) }
   };
 }
 
@@ -438,33 +602,47 @@ function saveEntry(data) {
   if (!entryProduct) throw new Error("Выберите продукт.");
   const amount = number(data.get("amount"), { positive: true });
   if (amount === null) throw new Error("Введите количество.");
-  store.put([entryRecord(entryProduct, amount, data.get("unit"), data.get("meal"), editingEntry)]);
+  store.put([entryRecord(entryProduct, amount, data.get("unit"), data.get("meal"), { previous: editingEntry })]);
   modal.close();
   showNotice("Порция сохранена");
+}
+
+function saveDraft() {
+  const items = [...draft.items.values()];
+  if (!items.length) return;
+  const time = Date.now();
+  const changes = items.map((item, index) => {
+    try {
+      return entryRecord(item.product, draftAmount(item), item.unit, draft.meal, { date: draft.date, time: time + index });
+    } catch (error) {
+      throw new Error(`${item.product.name}. ${error.message}`);
+    }
+  });
+  store.put(changes);
+  modal.close();
+  showNotice("Приём пищи сохранён");
+}
+
+function standardPortions(meal, products, side = "rice") {
+  return window.nutritionPlan[meal].map(([id, amount, unit = "g"]) => {
+    let product = products[id === "rice" ? side : id];
+    if (unit === "unit" && !product.unitGrams && product.basis !== "unit") {
+      product = { ...product, unitGrams: seed[id].unitGrams, unitLabel: seed[id].unitLabel };
+    }
+    if (unit === "ml" && product.basis !== "volume") {
+      throw new Error(`Укажите основу в миллилитрах для продукта «${product.name}».`);
+    }
+    return { product, amount, unit };
+  });
 }
 
 function savePlan(data) {
   const chosen = data.getAll("meal");
   if (!chosen.length) throw new Error("Выберите хотя бы один приём пищи.");
   const products = catalog();
-  const changes = [];
   let time = Date.now();
-  for (const meal of chosen) {
-    for (const [id, amount, unit = "g"] of window.nutritionPlan[meal]) {
-      const current = products[id === "rice" ? data.get("side") : id];
-      let product = current;
-      // Keep the source quantity usable when the product still has its original weight or volume.
-      if (unit === "unit" && !product.unitGrams && product.basis !== "unit") {
-        product = { ...product, unitGrams: seed[id].unitGrams, unitLabel: seed[id].unitLabel };
-      }
-      if (unit === "ml" && product.basis !== "volume") {
-        throw new Error(`Укажите основу в миллилитрах для продукта «${product.name}».`);
-      }
-      const change = entryRecord(product, amount, unit, meal);
-      change.payload.createdAt = time++;
-      changes.push(change);
-    }
-  }
+  const changes = chosen.flatMap(meal => standardPortions(meal, products, data.get("side"))
+    .map(({ product, amount, unit }) => entryRecord(product, amount, unit, meal, { time: time++ })));
   store.put(changes);
   modal.close();
   showNotice("Рацион добавлен в дневник");
@@ -525,11 +703,24 @@ function showNotice(message) {
   noticeTimer = setTimeout(() => notice.classList.remove("visible"), 2600);
 }
 
+function returnToDraft() {
+  if (modalContent.querySelector('[data-form="product"][data-return="true"]')) {
+    draftDialog();
+    return true;
+  }
+  return false;
+}
+
+modal.addEventListener("cancel", event => {
+  if (returnToDraft()) event.preventDefault();
+});
+modal.addEventListener("close", () => { if (!modal.open) draft = null; });
+
 document.addEventListener("click", async event => {
   const control = event.target.closest("[data-action]");
   if (!control) return;
   const { action, date, meal, id, mode } = control.dataset;
-  if (action === "close") modal.close();
+  if (action === "close" && !returnToDraft()) modal.close();
   if (action === "day") selectDay(date);
   if (action === "today") selectDay(dateKey());
   if (action === "day-prev") selectDay(shiftDay(selected, -1));
@@ -538,13 +729,18 @@ document.addEventListener("click", async event => {
   if (action === "week-next") selectDay(shiftDay(selected, 7));
   if (action === "goals") goalsDialog();
   if (action === "plan") planDialog();
-  if (action === "entry") entryDialog({ meal });
-  if (action === "edit-entry") entryDialog({ id });
+  if (action === "entry") startDraft(meal);
+  if (action === "meal-plan") startDraft(meal, true);
+  if (action === "edit-entry") entryDialog(id);
   if (action === "product") productDialog(id);
-  if (action === "entry-product") {
-    const entryMeal = modalContent.querySelector("form").elements.meal.value;
-    productDialog("", true);
-    modalContent.querySelector("form").dataset.meal = entryMeal;
+  if (action === "draft-product") productDialog("", true);
+  if (action === "draft-plan") addStandardMeal();
+  if (action === "draft-add") addDraftProduct(catalog()[id], true);
+  if (action === "draft-remove") {
+    const productId = control.closest(".draft-item").dataset.id;
+    draft.items.delete(productId);
+    renderDraftItems();
+    renderDraftCatalog(productId);
   }
   if (action === "remove-entry" && editingEntry && window.confirm("Удалить порцию из дневника?")) {
     try {
@@ -594,6 +790,14 @@ document.addEventListener("input", event => {
     query = field.value;
     renderCatalog();
   }
+  if (field.id === "draft-search") {
+    draft.query = field.value;
+    renderDraftCatalog();
+  }
+  if (field.form?.dataset.form === "draft" && field.name === "amount") {
+    draft.items.get(field.closest(".draft-item").dataset.id).amount = field.value;
+    renderDraftTotal();
+  }
   if (field.id === "entry-search") {
     const value = field.value.trim().toLowerCase();
     for (const choice of field.form.elements.product.options) {
@@ -607,11 +811,20 @@ document.addEventListener("change", event => {
   const field = event.target;
   if (field.id === "selected-date" && /^\d{4}-\d{2}-\d{2}$/.test(field.value)) selectDay(field.value);
   if (field.form?.dataset.form === "product" && field.name === "basis") updateBasis(field.form);
+  if (field.form?.dataset.form === "draft" && field.name === "meal") draft.meal = field.value;
+  if (field.form?.dataset.form === "draft" && field.name === "unit") {
+    draft.items.get(field.closest(".draft-item").dataset.id).unit = field.value;
+    renderDraftTotal();
+  }
   if (field.form?.dataset.form === "entry" && field.name === "product") {
     entryProduct = editingEntry?.product.id === field.value ? editingEntry.product : catalog()[field.value];
     updateUnits(field.form);
   }
   if (field.form?.dataset.form === "entry" && field.name === "unit") previewPortion(field.form);
+});
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Enter" && event.target.id === "draft-search") event.preventDefault();
 });
 
 document.addEventListener("submit", event => {
@@ -626,6 +839,7 @@ document.addEventListener("submit", event => {
     if (type === "auth") void submitAuth(form, data);
     if (type === "product") saveProduct(form, data);
     if (type === "entry") saveEntry(data);
+    if (type === "draft") saveDraft();
     if (type === "plan") savePlan(data);
     if (type === "goals") {
       store.put([{ id: localKey, payload: valuesFrom(data, true) }]);

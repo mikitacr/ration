@@ -1,28 +1,29 @@
 "use strict";
 
-// racion.txt. Empty nutritional values are unknown, including for the alternative sides.
+// racion_kbju.txt: kcal, protein, fat, and carbs per 100 g or 100 ml.
 window.nutritionCatalog = [
-  { id: "egg", name: "Яйца варёные", basis: "100g", servingGrams: 100, unitGrams: 50, kcal: 155 },
-  { id: "oats", name: "Овсянка", basis: "custom", basisGrams: 40, servingGrams: 40, kcal: 164 },
-  { id: "milk", name: "Молоко 3,2%", basis: "volume", basisMl: 150, servingMl: 150, kcal: 90 },
-  { id: "bread", name: "Хлеб", basis: "custom", basisGrams: 40, servingGrams: 40, kcal: 96 },
-  { id: "flax", name: "Лён молотый", basis: "custom", basisGrams: 10, servingGrams: 10, kcal: 53 },
-  { id: "rice", name: "Рис сухой", basis: "100g", servingGrams: 100, kcal: 350 },
-  { id: "chicken", name: "Грудка сырая", basis: "custom", basisGrams: 150, servingGrams: 150, kcal: 180 },
-  { id: "cabbage", name: "Капуста", basis: "100g", servingGrams: 100, kcal: 25 },
-  { id: "carrot", name: "Морковь", basis: "100g", servingGrams: 100, kcal: 35 },
-  { id: "oil", name: "Масло", basis: "custom", basisGrams: 10, servingGrams: 10, kcal: 90 },
-  { id: "yogurt", name: "Йогурт Epica", basis: "custom", basisGrams: 130, servingGrams: 130, kcal: 143 },
-  { id: "apple", name: "Яблоко", basis: "custom", basisGrams: 200, servingGrams: 200, kcal: 104 },
-  { id: "cookie", name: "Печенье", basis: "custom", basisGrams: 30, servingGrams: 30, kcal: 135 },
-  { id: "tea", name: "Чай без сахара", basis: "volume", basisMl: 250, servingMl: 250, kcal: 0 },
-  { id: "peanut", name: "Арахис несолёный", basis: "custom", basisGrams: 20, servingGrams: 20, kcal: 114 },
-  { id: "buckwheat", name: "Гречка сухая", basis: "100g", servingGrams: 100 },
-  { id: "pasta", name: "Макароны сухие", basis: "100g", servingGrams: 100 },
-  { id: "salt", name: "Соль", basis: "100g" },
-  { id: "spices", name: "Специи", basis: "100g" }
-].map(({ kcal, ...product }) => ({
-  ...product, values: { kcal: kcal ?? null, protein: null, fat: null, carbs: null }
+  { id: "egg", name: "Варёные яйца", servingGrams: 100, unitGrams: 50, nutrition: [155, 12.6, 10.6, 1.1] },
+  { id: "oats", name: "Овсянка", servingGrams: 40, nutrition: [410, 10, 7, 76.8] },
+  { id: "milk", name: "Молоко 3,2%", basis: "volume", basisMl: 100, servingMl: 150, nutrition: [60, 3, 3.2, 4.7] },
+  { id: "bread", name: "Цельнозерновой хлеб", servingGrams: 40, nutrition: [240, 8, 3, 45.3] },
+  { id: "flax", name: "Молотые семена льна", servingGrams: 10, nutrition: [534, 18.3, 42.2, 1.6] },
+  { id: "rice", name: "Рис сухой", servingGrams: 100, nutrition: [350, 7, 1, 78.3] },
+  { id: "chicken", name: "Куриная грудка сырая", servingGrams: 150, nutrition: [120, 22.5, 2.6, 0] },
+  { id: "cabbage", name: "Белокочанная капуста", servingGrams: 100, nutrition: [25, 1.3, 0.1, 3.3] },
+  { id: "napa-cabbage", name: "Пекинская капуста", servingGrams: 100, nutrition: [16, 1.2, 0.2, 2] },
+  { id: "carrot", name: "Морковь", servingGrams: 100, nutrition: [35, 0.9, 0.2, 7] },
+  { id: "oil", name: "Подсолнечное масло", servingGrams: 10, nutrition: [900, 0, 100, 0] },
+  { id: "yogurt", name: "Йогурт Epica 4,8%", servingGrams: 130, nutrition: [110, 5, 4.8, 11.7] },
+  { id: "apple", name: "Яблоки", servingGrams: 200, nutrition: [52, 0.3, 0.2, 11.4] },
+  { id: "cookie", name: "Печенье", servingGrams: 30, nutrition: [450, 6, 16, 70.5] },
+  { id: "tea", name: "Чай без сахара", basis: "volume", basisMl: 100, servingMl: 250, nutrition: [0, 0, 0, 0] },
+  { id: "peanut", name: "Арахис несолёный", servingGrams: 20, nutrition: [570, 25.8, 49.2, 8] },
+  { id: "buckwheat", name: "Гречка сухая", servingGrams: 100, nutrition: [343, 13.3, 3.4, 64] },
+  { id: "pasta", name: "Макароны сухие", servingGrams: 100, nutrition: [350, 12, 1.5, 72] },
+  { id: "salt", name: "Соль" },
+  { id: "spices", name: "Специи" }
+].map(({ nutrition: [kcal = null, protein = null, fat = null, carbs = null] = [], ...product }) => ({
+  basis: "100g", ...product, catalogVersion: 2, values: { kcal, protein, fat, carbs }
 }));
 
 window.nutritionPlan = {

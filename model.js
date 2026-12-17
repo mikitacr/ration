@@ -12,7 +12,7 @@ globalThis.nutritionModel = (() => {
     { key: "lunch", label: "Обед", time: "13:00", icon: "sun" },
     { key: "snack", label: "Перекус", time: "16:00", icon: "coffee" },
     { key: "dinner", label: "Ужин", time: "19:00", icon: "moon" },
-    { key: "lateSnack", label: "Перекус", time: "21:30", icon: "coffee" }
+    { key: "lateSnack", label: "Вечерний перекус", time: "21:30", icon: "coffee" }
   ];
   const bases = { "100g": "На 100 г", kg: "На 1 кг", custom: "На свой вес", unit: "На штуку / единицу", volume: "На объём в мл" };
   const toGrams = { g: 1, kg: 1000 };
@@ -94,5 +94,5 @@ globalThis.nutritionModel = (() => {
     return Array.from({ length: 7 }, (_, index) => shiftDay(monday, index));
   }
 
-  return { nutrients, meals, bases, format, number, basisLabel, portion, summarize, dateKey, dateFrom, shiftDay, weekOf };
+  return { nutrients, meals, bases, format, number, referenceGrams, basisLabel, portion, summarize, dateKey, dateFrom, shiftDay, weekOf };
 })();
